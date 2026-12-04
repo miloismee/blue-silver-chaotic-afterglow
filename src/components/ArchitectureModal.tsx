@@ -60,7 +60,7 @@ export function ArchitectureModal({ open, onClose }: ArchitectureModalProps) {
           <div>
             <h3 className="font-medium text-sky-300">03. Temporal Hysteresis &amp; Web Audio Synthesis</h3>
             <p className="mt-1 text-slate-400">
-              A 4-frame activation latch and 480ms release grace window prevent single-frame jitter from flickering the effect. On ignition, Web Audio synthesizes a sub-bass shockwave and crystalline harmonic chord directly in the browser without external audio assets.
+              A 2-frame activation latch and 450ms–1500ms hysteresis release grace window prevent single-frame jitter from flickering the effect. On ignition, Web Audio synthesizes a sub-bass shockwave and crystalline harmonic chord directly in the browser without external audio assets.
             </p>
           </div>
         </div>

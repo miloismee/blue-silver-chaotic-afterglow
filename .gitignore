@@ -7,3 +7,7 @@ coverage/
 .env*
 .firebase/
 firebase-debug.log
+
+# Local interview material (not published)
+PROJECT_INTERVIEW_GUIDE.md
+PROJECT_INTERVIEW_GUIDE.pdf

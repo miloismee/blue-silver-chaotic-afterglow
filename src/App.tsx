@@ -13,7 +13,7 @@ import {
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { ArchitectureModal } from './components/ArchitectureModal';
 import { PoseGuideModal } from './components/PoseGuideModal';
-import type { DetectionMode, PoseEvaluation, SourceMode } from './types/pose';
+import type { PoseEvaluation, SourceMode } from './types/pose';
 import { AfterglowAudioEngine } from './utils/audioEffects';
 import { AfterglowEffectsRenderer } from './utils/effectsRenderer';
 import {
@@ -45,7 +45,6 @@ export default function App() {
   const latestEvalRef = useRef<PoseEvaluation>(DEFAULT_POSE_EVALUATION);
 
   const [sourceMode, setSourceMode] = useState<SourceMode>('camera');
-  const [detectionMode, setDetectionMode] = useState<DetectionMode>('auto');
   const [mirrored, setMirrored] = useState(true);
   const [showLandmarks, setShowLandmarks] = useState(true);
   const [manualPreview, setManualPreview] = useState(false);
@@ -60,20 +59,17 @@ export default function App() {
   const [poseMetrics, setPoseMetrics] = useState<PoseEvaluation>(DEFAULT_POSE_EVALUATION);
   const [guideOpen, setGuideOpen] = useState(false);
   const [archOpen, setArchOpen] = useState(false);
-  const [snapshotNotice, setSnapshotNotice] = useState(false);
 
   // Refs synced for the 60fps animation loop without recreating it
   const optionsRef = useRef({
     mirrored,
     showLandmarks,
     manualPreview,
-    detectionMode,
   });
   optionsRef.current = {
     mirrored,
     showLandmarks,
     manualPreview,
-    detectionMode,
   };
 
   useEffect(() => {
@@ -82,6 +78,7 @@ export default function App() {
 
   const emptyMaskStreakRef = useRef(0);
   const usingCpuFallbackRef = useRef(false);
+  const sourceRequestIdRef = useRef(0);
 
   // Initialize MediaPipe PoseLandmarker once on mount
   useEffect(() => {
@@ -164,6 +161,7 @@ export default function App() {
   }, []);
 
   const startWebcam = useCallback(async () => {
+    const reqId = ++sourceRequestIdRef.current;
     stopStream();
     setCameraStatus('loading');
     setCameraError(null);
@@ -185,6 +183,10 @@ export default function App() {
         },
         audio: false,
       });
+      if (reqId !== sourceRequestIdRef.current) {
+        stream.getTracks().forEach((track) => track.stop());
+        return;
+      }
       streamRef.current = stream;
       const video = videoRef.current;
       if (video) {
@@ -193,18 +195,22 @@ export default function App() {
         video.loop = false;
         await video.play();
       }
-      setCameraStatus('ready');
+      if (reqId === sourceRequestIdRef.current) {
+        setCameraStatus('ready');
+      }
     } catch (err) {
+      if (reqId !== sourceRequestIdRef.current) return;
       setCameraStatus('error');
       setCameraError(
         err instanceof Error && err.name === 'NotAllowedError'
-          ? 'Camera permission was denied. Enable camera access or test with the demo clip.'
+          ? 'Camera permission was denied. Enable camera access or switch to Demo Video.'
           : 'No active webcam detected. Connect a camera or switch to Demo Video.',
       );
     }
   }, [resetTracking, stopStream]);
 
   const startDemoVideo = useCallback(async () => {
+    const reqId = ++sourceRequestIdRef.current;
     stopStream();
     setCameraStatus('loading');
     setCameraError(null);
@@ -219,10 +225,13 @@ export default function App() {
     video.muted = true;
     try {
       await video.play();
-      setCameraStatus('ready');
+      if (reqId === sourceRequestIdRef.current) {
+        setCameraStatus('ready');
+      }
     } catch {
+      if (reqId !== sourceRequestIdRef.current) return;
       setCameraStatus('error');
-      setCameraError('Unable to play the built-in demo clip in this browser. Try uploading an MP4 or WebM file.');
+      setCameraError('Unable to play the built-in demo clip in this browser. Try enabling your camera or reloading the page.');
     }
   }, [resetTracking, stopStream]);
 
@@ -279,7 +288,7 @@ export default function App() {
       const nowMs = performance.now();
       const landmarker = landmarkerRef.current;
 
-      // Run MediaPipe on a tiny 320px-wide offscreen canvas at ~30Hz
+      // Run MediaPipe on a downscaled 480px-wide offscreen canvas at ~30Hz
       if (
         landmarker &&
         video.currentTime !== lastVideoTime &&
@@ -288,8 +297,8 @@ export default function App() {
         lastVideoTime = video.currentTime;
         lastInferMs = nowMs;
 
-        const infW = 320;
-        const infH = Math.max(180, Math.round((infW / video.videoWidth) * video.videoHeight));
+        const infW = 480;
+        const infH = Math.max(270, Math.round((infW / video.videoWidth) * video.videoHeight));
         if (infCanvas.width !== infW || infCanvas.height !== infH) {
           infCanvas.width = infW;
           infCanvas.height = infH;
@@ -309,7 +318,6 @@ export default function App() {
             const evaluation = smootherRef.current.evaluate(
               lms,
               worldLms,
-              optionsRef.current.detectionMode,
               nowMs,
             );
             latestEvalRef.current = evaluation;
@@ -332,12 +340,14 @@ export default function App() {
                 emptyMaskStreakRef.current += 1;
                 if (emptyMaskStreakRef.current >= 5 && !usingCpuFallbackRef.current) {
                   usingCpuFallbackRef.current = true;
-                  void landmarker.setOptions({
-                    baseOptions: {
-                      modelAssetPath: `${BASE_PATH}mediapipe/models/pose_landmarker_lite.task`,
-                      delegate: 'CPU',
-                    },
-                  });
+                  void landmarker
+                    .setOptions({
+                      baseOptions: {
+                        modelAssetPath: `${BASE_PATH}mediapipe/models/pose_landmarker_lite.task`,
+                        delegate: 'CPU',
+                      },
+                    })
+                    .catch(() => {});
                 }
               }
             }
@@ -402,25 +412,11 @@ export default function App() {
     }
   };
 
-  const handleCaptureFrame = () => {
-    const canvas = canvasRef.current;
-    if (!canvas || canvas.width === 0) return;
-    const dataUrl = canvas.toDataURL('image/png');
-    const a = document.createElement('a');
-    a.href = dataUrl;
-    a.download = `blue-silver-afterglow-${Date.now()}.png`;
-    a.click();
-    setSnapshotNotice(true);
-    window.setTimeout(() => setSnapshotNotice(false), 1800);
-  };
-
   const activeNow = poseMetrics.stanceActive || manualPreview;
-  const showLegReadout =
-    detectionMode === 'full' || (detectionMode === 'auto' && poseMetrics.legsVisible);
 
   return (
     <div className="min-h-screen bg-[#090D16] text-slate-100 flex flex-col">
-      {/* Top Bar Contract: [Brand title] — [4 nav links] — [1 primary CTA] */}
+      {/* Top Bar Contract: [Brand title] — [nav links] — [1 primary action] */}
       <header className="border-b border-slate-800/90 bg-[#090D16]/95 backdrop-blur-sm">
         <div className="mx-auto flex max-w-[1360px] items-center justify-between gap-8 px-6 py-3.5">
           <a
@@ -458,13 +454,6 @@ export default function App() {
             </button>
             <button
               type="button"
-              onClick={() => setGuideOpen(true)}
-              className="py-1 border-b-2 border-transparent transition-colors hover:text-slate-200 whitespace-nowrap shrink-0"
-            >
-              Pose Guide
-            </button>
-            <button
-              type="button"
               onClick={() => setArchOpen(true)}
               className="py-1 border-b-2 border-transparent transition-colors hover:text-slate-200 whitespace-nowrap shrink-0"
             >
@@ -475,11 +464,10 @@ export default function App() {
           <div className="flex items-center shrink-0">
             <button
               type="button"
-              onClick={handleCaptureFrame}
-              disabled={cameraStatus !== 'ready'}
-              className="rounded-lg bg-sky-500 px-4 py-2 text-sm font-semibold text-slate-950 transition-colors hover:bg-sky-400 disabled:cursor-not-allowed disabled:opacity-45 whitespace-nowrap shrink-0"
+              onClick={() => setGuideOpen(true)}
+              className="rounded-lg bg-sky-500 px-4 py-2 text-sm font-semibold text-slate-950 transition-colors hover:bg-sky-400 whitespace-nowrap shrink-0"
             >
-              {snapshotNotice ? 'Saved PNG' : 'Capture Frame'}
+              Pose Guide
             </button>
           </div>
         </div>
@@ -610,47 +598,6 @@ export default function App() {
         >
           {/* Functional Controls */}
           <div className="flex flex-wrap items-center gap-2.5">
-            {/* Stance Mode Segmented Control */}
-            <div
-              role="group"
-              aria-label="Pose detection mode"
-              className="flex items-center rounded-lg border border-slate-800 bg-[#0F1623] p-1"
-            >
-              <button
-                type="button"
-                onClick={() => setDetectionMode('auto')}
-                className={`rounded-md px-3 py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
-                  detectionMode === 'auto'
-                    ? 'bg-slate-800 text-slate-50'
-                    : 'text-slate-400 hover:text-slate-200'
-                }`}
-              >
-                Auto
-              </button>
-              <button
-                type="button"
-                onClick={() => setDetectionMode('full')}
-                className={`rounded-md px-3 py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
-                  detectionMode === 'full'
-                    ? 'bg-slate-800 text-slate-50'
-                    : 'text-slate-400 hover:text-slate-200'
-                }`}
-              >
-                Full Squat
-              </button>
-              <button
-                type="button"
-                onClick={() => setDetectionMode('desk')}
-                className={`rounded-md px-3 py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
-                  detectionMode === 'desk'
-                    ? 'bg-slate-800 text-slate-50'
-                    : 'text-slate-400 hover:text-slate-200'
-                }`}
-              >
-                Desk
-              </button>
-            </div>
-
             <button
               type="button"
               onClick={() => setManualPreview((v) => !v)}
@@ -714,20 +661,11 @@ export default function App() {
               {activeNow ? 'Active: Blue Silver Afterglow' : modelReady ? 'Pose Ready' : 'Loading Model'}
             </span>
             <span aria-hidden="true">·</span>
-            {showLegReadout ? (
-              <>
-                <span className={poseMetrics.isWideSquat ? 'text-emerald-300' : 'text-slate-400'}>
-                  Wide Squat: {poseMetrics.isWideSquat ? 'Matched' : 'Waiting'}{' '}
-                  ({poseMetrics.kneeShoulderRatio.toFixed(1)}x)
-                </span>
-                <span aria-hidden="true">·</span>
-              </>
-            ) : (
-              <>
-                <span className="text-slate-400">Upper-Body Tracking</span>
-                <span aria-hidden="true">·</span>
-              </>
-            )}
+            <span className={poseMetrics.isWideSquat ? 'text-emerald-300' : 'text-slate-400'}>
+              Wide Squat: {poseMetrics.isWideSquat ? 'Matched' : 'Waiting'}{' '}
+              ({poseMetrics.kneeShoulderRatio.toFixed(1)}x / {Math.round(poseMetrics.avgKneeAngle)}°)
+            </span>
+            <span aria-hidden="true">·</span>
             <span className={poseMetrics.isStrikeArmExtended ? 'text-emerald-300' : 'text-slate-400'}>
               Strike Palm: {poseMetrics.isStrikeArmExtended ? 'Extended' : 'Waiting'}
             </span>

@@ -1,5 +1,5 @@
 import type { Landmark, NormalizedLandmark } from '@mediapipe/tasks-vision';
-import type { CompassAnchor, DetectionMode, Point2D, PoseEvaluation } from '../types/pose';
+import type { CompassAnchor, Point2D, PoseEvaluation } from '../types/pose';
 
 export const POSE_LANDMARK = {
   NOSE: 0,
@@ -123,7 +123,6 @@ export const DEFAULT_POSE_EVALUATION: PoseEvaluation = {
   rawMatch: false,
   stanceActive: false,
   confidence: 0,
-  legsVisible: false,
   isWideSquat: false,
   isStrikeArmExtended: false,
   isChamberedArmReady: false,
@@ -153,12 +152,11 @@ export class PoseSmoother {
   evaluate(
     landmarks: NormalizedLandmark[] | undefined,
     worldLandmarks: Landmark[] | undefined,
-    mode: DetectionMode,
     nowMs: number,
   ): PoseEvaluation {
     if (!landmarks || landmarks.length < 29) {
       this.smoothedConfidence = Math.max(0, this.smoothedConfidence - 0.08);
-      if (nowMs - this.lastHoldTime > 1200) {
+      if (nowMs - this.lastHoldTime > 1500) {
         this.active = false;
         this.consecutiveMatchFrames = 0;
       }
@@ -190,9 +188,9 @@ export class PoseSmoother {
       lHip.visibility ?? 1,
       rHip.visibility ?? 1,
     );
-    if (upperBodyVis < 0.25) {
+    if (upperBodyVis < 0.22) {
       this.smoothedConfidence = Math.max(0, this.smoothedConfidence - 0.08);
-      if (nowMs - this.lastHoldTime > 1200) {
+      if (nowMs - this.lastHoldTime > 1500) {
         this.active = false;
         this.consecutiveMatchFrames = 0;
       }
@@ -227,15 +225,15 @@ export class PoseSmoother {
     const ankleVis = Math.min(lAnkle.visibility ?? 1, rAnkle.visibility ?? 1);
 
     const kneesInFrame =
-      kneeVis > 0.28 &&
-      lKnee.y <= 1.0 &&
-      rKnee.y <= 1.0 &&
-      lKnee.y >= avgHipY - 0.06;
+      kneeVis > 0.24 &&
+      lKnee.y <= 1.03 &&
+      rKnee.y <= 1.03 &&
+      lKnee.y >= avgHipY - 0.08;
 
     const anklesInFrame =
-      ankleVis > 0.25 &&
-      lAnkle.y <= 1.05 &&
-      rAnkle.y <= 1.05;
+      ankleVis > 0.22 &&
+      lAnkle.y <= 1.06 &&
+      rAnkle.y <= 1.06;
 
     const ankleSpread = Math.abs(lAnkle.x - rAnkle.x);
     const kneeSpread = Math.abs(lKnee.x - rKnee.x);
@@ -247,25 +245,19 @@ export class PoseSmoother {
     const avgKneeAngle = (leftKneeAngle + rightKneeAngle) * 0.5;
 
     const avgKneeY = (lKnee.y + rKnee.y) * 0.5;
+    // Standing tall: ~0.88 - 1.15; Squatting: ~0.05 - 0.74
     const thighDropRatio = (avgKneeY - avgHipY) / torsoHeight2D;
 
-    const expectsLegsInAuto = kneesInFrame || avgHipY < 0.68;
-    const requiresLegs =
-      mode === 'full' || (mode === 'auto' && expectsLegsInAuto);
+    // Entry: clearly squatting with knees/ankles wider than neutral stance
+    const wideBaseEnter = kneeShoulderRatio >= 1.12 || ankleShoulderRatio >= 1.12;
+    const deepSquatEnter = thighDropRatio <= 0.76 || avgKneeAngle <= 152;
 
-    // Strict entry vs generous hold hysteresis
-    const wideBaseEnter = kneeShoulderRatio >= 1.24 || ankleShoulderRatio >= 1.22;
-    const deepSquatEnter = thighDropRatio <= 0.64 || avgKneeAngle <= 142;
+    // Hold: generous hysteresis while maintaining squat
+    const wideBaseHold = kneeShoulderRatio >= 0.98 || ankleShoulderRatio >= 0.98;
+    const deepSquatHold = thighDropRatio <= 0.85 || avgKneeAngle <= 160;
 
-    const wideBaseHold = kneeShoulderRatio >= 1.06 || ankleShoulderRatio >= 1.06;
-    const deepSquatHold = thighDropRatio <= 0.78 || avgKneeAngle <= 156;
-
-    const isWideSquat = requiresLegs
-      ? kneesInFrame && wideBaseEnter && deepSquatEnter
-      : true;
-    const holdsWideSquat = requiresLegs
-      ? kneesInFrame && wideBaseHold && deepSquatHold
-      : true;
+    const isWideSquat = kneesInFrame && wideBaseEnter && deepSquatEnter;
+    const holdsWideSquat = kneesInFrame && wideBaseHold && deepSquatHold;
 
     // 2. Evaluate Upper Body (Raised Forward Palm Strike + Chambered Hip Fist) with Hysteresis
     const checkArmPair = (side: 'left' | 'right') => {
@@ -298,72 +290,72 @@ export class PoseSmoother {
       const reach3D = dist3D(wsShoulder, wsWrist);
       const reach2D = dist2D(sShoulder, sWrist);
 
-      // Strict Entry: raised strike arm
+      // Strict against standing still (arms hanging at hip have sWrist.y ~ avgShoulderY + 0.9*torsoHeight2D),
+      // while forgiving for foreshortened straight-at-camera palm strikes (where elbow bends ~75-110 deg in 2D)
       const wristRaisedEnter =
-        sWristVis > 0.3 &&
-        sWrist.y >= avgShoulderY - torsoHeight2D * 0.85 &&
-        sWrist.y <= avgShoulderY + torsoHeight2D * 0.48;
+        sWristVis > 0.25 &&
+        sWrist.y >= avgShoulderY - torsoHeight2D * 0.95 &&
+        sWrist.y <= avgShoulderY + torsoHeight2D * 0.56;
 
       const strikeEnter =
         wristRaisedEnter &&
-        ((forwardReachZ >= 0.13 && extElbow3D >= 96) ||
-          (reach3D >= 0.34 && extElbow3D >= 112 && forwardReachZ >= 0.08) ||
-          (extElbow2D >= 132 &&
-            reach2D >= shoulderWidth2D * 0.92 &&
-            sWrist.y <= avgShoulderY + torsoHeight2D * 0.36));
+        ((forwardReachZ >= 0.065 && extElbow3D >= 72) ||
+          (reach3D >= 0.28 && extElbow3D >= 90) ||
+          (extElbow2D >= 118 && reach2D >= shoulderWidth2D * 0.78) ||
+          (sWrist.y <= avgShoulderY + torsoHeight2D * 0.35 && wsWrist.z <= wcWrist.z - 0.05));
 
-      // Generous Hold: keeps active while arm stays raised & extended even with Z noise
       const wristRaisedHold =
-        sWristVis > 0.2 &&
-        sWrist.y >= avgShoulderY - torsoHeight2D * 0.95 &&
-        sWrist.y <= avgShoulderY + torsoHeight2D * 0.65;
+        sWristVis > 0.18 &&
+        sWrist.y >= avgShoulderY - torsoHeight2D * 1.0 &&
+        sWrist.y <= avgShoulderY + torsoHeight2D * 0.68;
 
       const strikeHold =
         wristRaisedHold &&
-        (forwardReachZ >= 0.04 ||
-          reach3D >= 0.26 ||
-          (extElbow2D >= 110 && reach2D >= shoulderWidth2D * 0.68));
+        (forwardReachZ >= 0.03 ||
+          reach3D >= 0.24 ||
+          (extElbow2D >= 105 && reach2D >= shoulderWidth2D * 0.65) ||
+          wsWrist.z <= wcWrist.z - 0.02);
 
       const chamElbow3D = angle3D(wcShoulder, wcElbow, wcWrist);
       const chamElbow2D = angle2D(cShoulder, cElbow, cWrist);
       const chamElbow = Math.min(chamElbow3D, chamElbow2D);
 
-      // Strict Entry: chambered fist
+      // Chambered fist held bent near torso/hip
       const chamberVerticalEnter =
-        cWristVis > 0.28 &&
-        cWrist.y >= cShoulder.y + torsoHeight2D * 0.24 &&
-        cWrist.y <= cHip.y + torsoHeight2D * 0.28;
+        cWristVis > 0.24 &&
+        cWrist.y >= cShoulder.y + torsoHeight2D * 0.14 &&
+        cWrist.y <= cHip.y + torsoHeight2D * 0.38;
 
       const chamberHorizontalEnter =
-        Math.abs(cWrist.x - cHip.x) <= shoulderWidth2D * 0.95 &&
-        dist2D(cWrist, cHip) <= torsoHeight2D * 0.9;
+        Math.abs(cWrist.x - cHip.x) <= shoulderWidth2D * 1.15 ||
+        dist2D(cWrist, cHip) <= torsoHeight2D * 1.05;
 
+      // Asymmetry: EITHER chambered fist is further back in Z OR lower than strike hand
       const chamberAsymEnter =
-        wcWrist.z >= wsWrist.z + 0.09 &&
-        cWrist.y >= sWrist.y + torsoHeight2D * 0.2;
+        wcWrist.z >= wsWrist.z + 0.055 ||
+        cWrist.y >= sWrist.y + torsoHeight2D * 0.14;
 
       const chamberEnter =
-        chamElbow <= 134 &&
+        chamElbow <= 144 &&
         chamberVerticalEnter &&
         chamberHorizontalEnter &&
         chamberAsymEnter;
 
-      // Generous Hold: chambered fist stays valid while user holds stance
       const chamberVerticalHold =
-        cWristVis > 0.2 &&
-        cWrist.y >= cShoulder.y + torsoHeight2D * 0.1 &&
-        cWrist.y <= cHip.y + torsoHeight2D * 0.45;
+        cWristVis > 0.18 &&
+        cWrist.y >= cShoulder.y + torsoHeight2D * 0.06 &&
+        cWrist.y <= cHip.y + torsoHeight2D * 0.48;
 
       const chamberHorizontalHold =
-        Math.abs(cWrist.x - cHip.x) <= shoulderWidth2D * 1.3 ||
-        dist2D(cWrist, cHip) <= torsoHeight2D * 1.15;
+        Math.abs(cWrist.x - cHip.x) <= shoulderWidth2D * 1.35 ||
+        dist2D(cWrist, cHip) <= torsoHeight2D * 1.25;
 
       const chamberAsymHold =
         wcWrist.z >= wsWrist.z + 0.015 ||
-        cWrist.y >= sWrist.y + torsoHeight2D * 0.08;
+        cWrist.y >= sWrist.y + torsoHeight2D * 0.06;
 
       const chamberHold =
-        chamElbow <= 152 &&
+        chamElbow <= 154 &&
         chamberVerticalHold &&
         chamberHorizontalHold &&
         chamberAsymHold;
@@ -400,18 +392,17 @@ export class PoseSmoother {
     const rawEnterMatch = isWideSquat && best.strikeEnter && best.chamberEnter;
     const rawHoldMatch = holdsWideSquat && best.strikeHold && best.chamberHold;
 
-    // Cleanly detect when user intentionally exits stance (stands straight up or drops both arms)
     const clearlyStandingUp =
-      requiresLegs && kneesInFrame && thighDropRatio > 0.84 && avgKneeAngle > 158;
+      kneesInFrame && thighDropRatio > 0.87 && avgKneeAngle > 162;
     const armsDroppedDown =
-      lWrist.y > avgShoulderY + torsoHeight2D * 0.7 &&
-      rWrist.y > avgShoulderY + torsoHeight2D * 0.7;
+      lWrist.y > avgShoulderY + torsoHeight2D * 0.72 &&
+      rWrist.y > avgShoulderY + torsoHeight2D * 0.72;
 
     if (!this.active) {
       if (rawEnterMatch) {
         this.consecutiveMatchFrames += 1;
         this.lastHoldTime = nowMs;
-        if (this.consecutiveMatchFrames >= 3) {
+        if (this.consecutiveMatchFrames >= 2) {
           this.active = true;
         }
       } else {
@@ -421,7 +412,7 @@ export class PoseSmoother {
       if (rawHoldMatch) {
         this.lastHoldTime = nowMs;
       } else {
-        const graceMs = clearlyStandingUp || armsDroppedDown ? 500 : 1400;
+        const graceMs = clearlyStandingUp || armsDroppedDown ? 450 : 1500;
         if (nowMs - this.lastHoldTime > graceMs) {
           this.active = false;
           this.consecutiveMatchFrames = 0;
@@ -433,17 +424,10 @@ export class PoseSmoother {
     const effectiveStrike = this.active ? best.strikeHold : best.strikeEnter;
     const effectiveChamber = this.active ? best.chamberHold : best.chamberEnter;
 
-    let targetConf = 0;
-    if (!requiresLegs) {
-      targetConf =
-        (effectiveStrike ? 0.5 : 0) +
-        (effectiveChamber ? 0.5 : 0);
-    } else {
-      targetConf =
-        (effectiveSquat ? 0.4 : 0) +
-        (effectiveStrike ? 0.3 : 0) +
-        (effectiveChamber ? 0.3 : 0);
-    }
+    const targetConf =
+      (effectiveSquat ? 0.4 : 0) +
+      (effectiveStrike ? 0.3 : 0) +
+      (effectiveChamber ? 0.3 : 0);
 
     this.smoothedConfidence =
       this.smoothedConfidence * 0.65 + targetConf * 0.35;
@@ -475,7 +459,6 @@ export class PoseSmoother {
       rawMatch: this.active ? rawHoldMatch : rawEnterMatch,
       stanceActive: this.active,
       confidence: this.smoothedConfidence,
-      legsVisible: kneesInFrame,
       isWideSquat: effectiveSquat,
       isStrikeArmExtended: effectiveStrike,
       isChamberedArmReady: effectiveChamber,

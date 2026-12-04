@@ -118,7 +118,7 @@ export function PoseGuideModal({ open, onClose }: PoseGuideModalProps) {
               />
               {/* Callouts */}
               <text x="140" y="232" textAnchor="middle" fill="#7dd3fc" fontSize="11" fontFamily="Outfit, sans-serif">
-                Wide stance (&gt;= 1.2x shoulder width)
+                Wide stance (&gt;= 1.12x shoulder width)
               </text>
               <text x="224" y="64" textAnchor="middle" fill="#bae6fd" fontSize="11" fontFamily="Outfit, sans-serif">
                 Forward palm
@@ -145,7 +145,7 @@ export function PoseGuideModal({ open, onClose }: PoseGuideModalProps) {
             <div>
               <h3 className="font-medium text-slate-100">03. Chambered Opposite Fist</h3>
               <p className="mt-1 text-slate-400">
-                Pull your opposite fist back near your hip or lower ribs. Auto mode detects legs when visible and switches to upper-body tracking when seated at a desk.
+                Pull your opposite fist back near your hip or lower ribs while holding the wide horse squat in full view of the camera.
               </p>
             </div>
           </div>

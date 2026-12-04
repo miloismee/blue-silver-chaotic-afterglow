@@ -1,5 +1,3 @@
-export type DetectionMode = 'auto' | 'full' | 'desk';
-
 export type SourceMode = 'camera' | 'demo';
 
 export interface Point2D {
@@ -18,7 +16,6 @@ export interface PoseEvaluation {
   rawMatch: boolean;
   stanceActive: boolean;
   confidence: number;
-  legsVisible: boolean;
   isWideSquat: boolean;
   isStrikeArmExtended: boolean;
   isChamberedArmReady: boolean;
@@ -36,5 +33,4 @@ export interface RenderOptions {
   mirrored: boolean;
   showLandmarks: boolean;
   manualPreview: boolean;
-  detectionMode: DetectionMode;
 }
